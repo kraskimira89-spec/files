@@ -28,6 +28,11 @@ namespace Files.App
 		private readonly Lock _canWindowToFrontLock = new();
 		private bool _isWindowIconInitialized;
 
+		// Diagnostics: the Shell broadcasts window messages synchronously, so a stalled UI thread
+		// freezes Explorer as well. Track the gap between dispatcher ticks to prove or refute that.
+		private readonly Stopwatch _uiWatchdog = Stopwatch.StartNew();
+		private Microsoft.UI.Dispatching.DispatcherQueueTimer? _uiWatchdogTimer;
+
 		protected override bool PersistPlacement => true;
 
 		public MainWindow() : base(416, 316)
@@ -40,6 +45,27 @@ namespace Files.App
 			AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
 			AppWindow.TitleBar.ButtonPressedBackgroundColor = Colors.Transparent;
 			AppWindow.TitleBar.ButtonHoverBackgroundColor = Colors.Transparent;
+
+			StartUiWatchdog();
+		}
+
+		private void StartUiWatchdog()
+		{
+			_uiWatchdogTimer = DispatcherQueue.CreateTimer();
+			_uiWatchdogTimer.Interval = TimeSpan.FromSeconds(1);
+			_uiWatchdogTimer.IsRepeating = true;
+			_uiWatchdogTimer.Tick += UiWatchdog_Tick;
+			_uiWatchdogTimer.Start();
+		}
+
+		private void UiWatchdog_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+		{
+			var elapsed = _uiWatchdog.ElapsedMilliseconds;
+
+			if (elapsed > 1500)
+				App.Logger.LogWarning($"Diagnostics: UI thread stalled for {elapsed} ms");
+
+			_uiWatchdog.Restart();
 		}
 
 		private void InitializeWindowIcon()
@@ -465,6 +491,11 @@ namespace Files.App
 
 		protected override bool OnWindowMessageReceived(uint message, WPARAM wParam, LPARAM lParam, ref LRESULT result)
 		{
+			// The Shell sends these synchronously while the display configuration changes; record them
+			// together with the current UI idle time so a freeze can be attributed to us or ruled out.
+			if (message is 0x001A /*WM_SETTINGCHANGE*/ or 0x031A /*WM_THEMECHANGED*/ or 0x007E /*WM_DISPLAYCHANGE*/ or 0x02E0 /*WM_DPICHANGED*/)
+				App.Logger.LogDebug($"Diagnostics: message 0x{message:X4} received, UI idle {_uiWatchdog.ElapsedMilliseconds} ms");
+
 			if ((!CanWindowToFront) && message == Windows.Win32.PInvoke.WM_WINDOWPOSCHANGING)
 			{
 				Win32Helper.ForceWindowPosition(lParam.Value);

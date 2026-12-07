@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.System.DataExchange;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Files.App.Services.PreviewPopupProviders
 {
@@ -45,7 +46,20 @@ namespace Files.App.Services.PreviewPopupProviders
 			Marshal.StructureToPtr(data, pData, false);
 
 			HWND hWnd = GetSeerWindowHandle();
-			PInvoke.SendMessage(hWnd, 0x004A /*WM_COPYDATA*/, 0, pData);
+
+			// A cross-process SendMessage waits with no timeout, so a hung target would freeze this
+			// thread forever. Bound the call and abort early once the target stops responding.
+			if (hWnd != HWND.Null)
+			{
+				PInvoke.SendMessageTimeout(
+					hWnd,
+					0x004A /*WM_COPYDATA*/,
+					0,
+					pData,
+					SEND_MESSAGE_TIMEOUT_FLAGS.SMTO_ABORTIFHUNG | SEND_MESSAGE_TIMEOUT_FLAGS.SMTO_BLOCK,
+					1000,
+					out _);
+			}
 
 			bool isVisible = PInvoke.IsWindowVisible(hWnd);
 			CurrentPath = isVisible ? path : null;

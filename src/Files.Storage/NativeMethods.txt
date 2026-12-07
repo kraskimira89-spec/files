@@ -135,6 +135,7 @@ CLSIDFromString
 FindWindow
 FindWindowEx
 SendMessage
+SendMessageTimeout
 IsWindowVisible
 COPYDATASTRUCT
 WINDOW_LONG_PTR_INDEX

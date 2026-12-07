@@ -98,7 +98,7 @@ namespace Files.App.ViewModels.Previews
 				PInvoke.SetWindowPos(_hWnd, new(0), size.left, size.top, size.Width, size.Height, SET_WINDOW_POS_FLAGS.SWP_NOACTIVATE);
 
 			// The handler lives on the dedicated STA thread; keep its bounds update off the UI thread.
-			_handlerQueue?.Add(() => _previewHandler?.ResetBounds(new(0, 0, size.Width, size.Height)));
+			TryPost(() => _previewHandler?.ResetBounds(new(0, 0, size.Width, size.Height)));
 
 			if (_contentExternalOutputLink is not null)
 				_contentExternalOutputLink.PlacementVisual.Size = new(size.Width, size.Height);
@@ -185,9 +185,11 @@ namespace Files.App.ViewModels.Previews
 			var handlerHwnd = (nint)_hWnd;
 			var handlerPath = Item.ItemPath!;
 			EnsureHandlerThread();
-			_handlerQueue!.Add(() =>
+			var queueWaitStart = Environment.TickCount64;
+			TryPost(() =>
 			{
 				var handlerStart = Environment.TickCount64;
+				App.Logger.LogInformation($"ShellPreview: handler thread picked up the job after {handlerStart - queueWaitStart} ms");
 				try
 				{
 					_previewHandler?.Dispose();
@@ -231,6 +233,26 @@ namespace Files.App.ViewModels.Previews
 			};
 			_handlerThread.SetApartmentState(ApartmentState.STA);
 			_handlerThread.Start();
+		}
+
+		/// <summary>
+		/// Posts work to the dedicated handler thread. Adding after the queue has been completed or
+		/// disposed must never throw on the UI thread, so those failures are ignored here.
+		/// </summary>
+		private void TryPost(Action action)
+		{
+			var queue = _handlerQueue;
+			if (queue is null || queue.IsAddingCompleted)
+				return;
+
+			try
+			{
+				queue.Add(action);
+			}
+			catch (InvalidOperationException)
+			{
+				// Adding after CompleteAdding or after disposal; nothing to do.
+			}
 		}
 
 		private unsafe bool ChildWindowToXaml(nint parent, UIElement presenter)
@@ -313,14 +335,23 @@ namespace Files.App.ViewModels.Previews
 
 			// Dispose the handler on its own STA thread and let that thread exit. This never blocks
 			// the UI thread on the multi-second Office handler teardown.
-			if (_handlerQueue is not null)
+			var queue = _handlerQueue;
+			if (queue is not null)
 			{
-				_handlerQueue.Add(() =>
+				TryPost(() =>
 				{
-					_previewHandler?.Dispose();
-					_previewHandler = null;
+					var disposeStart = Environment.TickCount64;
+					try
+					{
+						_previewHandler?.Dispose();
+						_previewHandler = null;
+					}
+					finally
+					{
+						App.Logger.LogInformation($"ShellPreview: handler disposed in {Environment.TickCount64 - disposeStart} ms");
+					}
 				});
-				_handlerQueue.CompleteAdding();
+				queue.CompleteAdding();
 				_handlerQueue = null;
 			}
 
